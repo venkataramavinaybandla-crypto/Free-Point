@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/logo.svg" alt="Free Point koala logo" width="250" />
+  <img src="assets/logo.svg" alt="Free Point koala logo" width="300" />
   <br />
   <img src="assets/title.svg" alt="Free Point — Legs included. Dignity sold separately." width="70%" />
   <p><strong>Give any model hands.</strong></p>
