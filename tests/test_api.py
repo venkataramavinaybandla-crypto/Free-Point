@@ -41,7 +41,7 @@ async def test_create_and_get_job():
             "tools": ["echo"],
         }
         resp = await client.post("/v1/jobs", json=payload, headers=headers)
-        assert resp.status_code in (200, 201)
+        assert resp.status_code in (200, 202)
         data = resp.json()
         job_id = data["id"]
         assert job_id.startswith("job-")

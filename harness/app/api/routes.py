@@ -5,7 +5,6 @@ import json
 import os
 import re
 import time
-import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -13,15 +12,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
 from pydantic import BaseModel, Field, field_validator
 
 from ..auth.dependencies import AuthenticatedKey, require_api_key
-from ..core.agent_loop import AgentLoop
-from ..core.mcp_tools import build_tool_registry
-from ..core.state import JobStatus
-from ..core.tools import unavailable_declared_tools
 from ..crypto.envelope import EnvelopeEncryptor
-from ..mcp_client.client import build_mcp_caller
-from ..mcp_client.rae_queue import build_rae_queue
-from ..providers.mock_provider import get_llm_provider
-from ..providers.openai_client import OpenAICompatibleProvider
 from ..security.ssrf import SSRFError, SSRFValidator, create_safe_client
 from ..store.factory import (
     get_idempotency_store,
@@ -96,15 +87,14 @@ async def health_check() -> Dict[str, str]:
     return {"status": "ok", "service": "free-point-harness"}
 
 
-@router.post("/v1/jobs", response_model=JobResponse, status_code=status.HTTP_201_CREATED, tags=["Jobs"])
+@router.post("/v1/jobs", response_model=JobResponse, status_code=status.HTTP_202_ACCEPTED, tags=["Jobs"])
 async def create_job(
     req: CreateJobRequest,
     response: Response,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
     caller: AuthenticatedKey = Depends(require_api_key),
 ) -> JobResponse:
-    """Create and enqueue a new harness job."""
-    request_id = f"req-{uuid.uuid4().hex[:8]}"
+    """Validate and enqueue a new harness job; returns 202 immediately."""
     job_store = get_job_store()
     job_queue = get_queue()
     idempotency_store = get_idempotency_store()
@@ -168,37 +158,7 @@ async def create_job(
     )
     await job_queue.enqueue(job.id)
 
-    # Resolve optional stored bearer token if using custom model
-    bearer_token: Optional[str] = None
-    if effective_model_url:
-        enc_token = await secret_store.get_secret(caller.user_id, "model_bearer_token")
-        if enc_token:
-            encryptor = EnvelopeEncryptor()
-            bearer_token = encryptor.decrypt(enc_token, user_id=caller.user_id, tool="model_bearer_token")
-
-    registry = build_tool_registry(
-        job.user_id or "", job.id, build_mcp_caller(), rae_queue=build_rae_queue()
-    )  # per-job tenant wiring
-    missing = unavailable_declared_tools(job.declared_tools, registry.names())
-    if missing:
-        job.status = JobStatus.FAILED
-        job.error = "One or more declared tools are not available."
-        await job_store.update_job(job)
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="One or more declared tools are not available.",
-        )
-
-    provider = (
-        OpenAICompatibleProvider(base_url=job.model_url, api_key=bearer_token)
-        if job.model_url
-        else get_llm_provider()
-    )
-    loop = AgentLoop(provider=provider, tool_registry=registry)
-    updated_job = await loop.run(job, request_id=request_id)
-    await job_store.update_job(updated_job)
-
-    # Save idempotency record
+    # Save idempotency record pointing at the QUEUED job
     if idempotency_key:
         composite_key = f"{caller.user_id}:{idempotency_key}"
         expires_at = int(time.time()) + 86400
@@ -206,12 +166,12 @@ async def create_job(
             composite_key=composite_key,
             user_id=caller.user_id,
             request_hash=req_hash,
-            status_code=status.HTTP_201_CREATED,
-            response_body={"id": updated_job.id},
+            status_code=status.HTTP_202_ACCEPTED,
+            response_body={"id": job.id},
             expires_at=expires_at,
         )
 
-    return JobResponse(**updated_job.model_dump())
+    return JobResponse(**job.model_dump())
 
 
 @router.get("/v1/jobs/{job_id}", response_model=JobResponse, tags=["Jobs"])

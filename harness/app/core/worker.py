@@ -1,15 +1,19 @@
-"""Execute consumer for human-approved GitHub writes.
+"""Execute consumer for human-approved GitHub writes, and job consumer for the agent loop.
 
-The model loop stops at ``AWAITING_APPROVAL``. This consumer is the only caller
+The model loop stops at ``AWAITING_APPROVAL``. The execute consumer is the only caller
 of the GitHub execute tool: it re-reads the stored artifact, re-checks the hash,
 creates the draft PR, and marks the job completed. Retries are safe because the
 GitHub executor is idempotent.
+
+The job consumer dequeues QUEUED jobs and runs the agent loop in the background,
+so POST /v1/jobs can return 202 immediately.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import uuid
 from typing import Any, Awaitable, Callable
 
 from mcp_common.security import TrustedContext
@@ -17,7 +21,7 @@ from mcp_common.security import TrustedContext
 from ..audit import audit_logger
 from ..mcp_client.client import ToolCaller, build_mcp_caller
 from ..mcp_client.github_config import GitHubCredentials, load_github_credentials
-from ..store.factory import get_approval_store, get_execute_queue, get_job_store
+from ..store.factory import get_approval_store, get_execute_queue, get_job_store, get_queue
 from ..store.memory import Job
 from .approvals import approval_hash
 from .state import InvalidStateTransitionError, JobStatus, transition
@@ -169,6 +173,71 @@ async def run_execute_consumer(poll_timeout: float = 5.0, max_messages: int | No
         try:
             await execute_approved_job(job_id)
         except ExecutionError:
+            pass
+        handled += 1
+
+
+async def _run_one_job(job_id: str) -> None:
+    """Fetch a QUEUED job and run the agent loop. Crashes here are caught by the caller."""
+    # Lazy import to avoid circular dependency with routes
+    from ..crypto.envelope import EnvelopeEncryptor  # noqa: PLC0415
+    from ..mcp_client.rae_queue import build_rae_queue  # noqa: PLC0415
+    from ..providers.mock_provider import get_llm_provider  # noqa: PLC0415
+    from ..providers.openai_client import OpenAICompatibleProvider  # noqa: PLC0415
+    from ..store.factory import get_secret_store  # noqa: PLC0415
+    from .agent_loop import AgentLoop  # noqa: PLC0415
+    from .mcp_tools import build_tool_registry  # noqa: PLC0415
+    from .tools import unavailable_declared_tools  # noqa: PLC0415
+
+    job_store = get_job_store()
+    job = await job_store.get_job(job_id)
+    if job is None or job.status != JobStatus.QUEUED:
+        return
+
+    request_id = f"req-{uuid.uuid4().hex[:8]}"
+    secret_store = get_secret_store()
+
+    bearer_token: str | None = None
+    if job.model_url:
+        enc_token = await secret_store.get_secret(job.user_id or "", "model_bearer_token")
+        if enc_token:
+            encryptor = EnvelopeEncryptor()
+            bearer_token = encryptor.decrypt(enc_token, user_id=job.user_id or "", tool="model_bearer_token")
+
+    registry = build_tool_registry(
+        job.user_id or "", job.id, build_mcp_caller(), rae_queue=build_rae_queue()
+    )
+    missing = unavailable_declared_tools(job.declared_tools, registry.names())
+    if missing:
+        job.status = JobStatus.FAILED
+        job.error = "One or more declared tools are not available."
+        await job_store.update_job(job)
+        return
+
+    provider = (
+        OpenAICompatibleProvider(base_url=job.model_url, api_key=bearer_token)
+        if job.model_url
+        else get_llm_provider()
+    )
+    loop = AgentLoop(provider=provider, tool_registry=registry)
+    updated_job = await loop.run(job, request_id=request_id)
+    await job_store.update_job(updated_job)
+
+
+async def run_job_consumer(poll_timeout: float = 2.0, max_messages: int | None = None) -> None:
+    """Consume QUEUED job ids from the main queue and run the agent loop."""
+
+    queue = get_queue()
+    handled = 0
+    while max_messages is None or handled < max_messages:
+        job_id = await queue.dequeue(timeout=poll_timeout)
+        if job_id is None:
+            if max_messages is not None:
+                break
+            continue
+        try:
+            await _run_one_job(job_id)
+        except Exception:
             pass
         handled += 1
 

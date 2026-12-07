@@ -8,5 +8,6 @@ __pycache__/
 node_modules/
 credentials*.json
 token*.json
-agents/
+agents/Agents.md
+**/Agents.md
 mcp-builder/

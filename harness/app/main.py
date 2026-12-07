@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from .api.routes import router
 from .auth.gmail_oauth import gmail_oauth_router
 from .auth.routes import auth_router
-from .core.worker import run_execute_consumer
+from .core.worker import run_execute_consumer, run_job_consumer
 from .security.headers import SecurityHeadersMiddleware
 from .web import page_router, web_router
 
@@ -21,12 +21,16 @@ WEB_STATIC_DIR = Path(__file__).resolve().parents[2] / "web" / "static"
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    task = None
+    tasks = []
     if os.environ.get("EXECUTE_CONSUMER_ENABLED", "false").lower() == "true":
-        task = asyncio.create_task(run_execute_consumer())
+        tasks.append(asyncio.create_task(run_execute_consumer()))
+    concurrency = int(os.environ.get("WORKER_CONCURRENCY", "1"))
+    for _ in range(concurrency):
+        tasks.append(asyncio.create_task(run_job_consumer()))
     yield
-    if task is not None:
+    for task in tasks:
         task.cancel()
+    for task in tasks:
         with suppress(asyncio.CancelledError):
             await task
 

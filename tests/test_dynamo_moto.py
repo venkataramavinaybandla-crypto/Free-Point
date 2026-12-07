@@ -229,7 +229,7 @@ async def test_end_to_end_api_with_dynamodb_backend():
                     json={"task": "Echo on DynamoDB", "tools": ["echo"]},
                     headers={"Authorization": f"Bearer {api_key}"},
                 )
-                assert job_resp.status_code == 201
+                assert job_resp.status_code == 202
                 assert job_resp.json()["id"].startswith("job-")
 
                 # 5. Check usage counters

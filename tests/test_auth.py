@@ -137,7 +137,7 @@ async def test_global_cap_returns_503_and_resets_on_new_utc_day(monkeypatch):
             headers={**headers, "Idempotency-Key": "cap-job-1"},
             json={"task": "Echo 1", "tools": ["echo"]},
         )
-        assert j1.status_code in (200, 201)
+        assert j1.status_code in (200, 202)
 
         # 2. Second job accepted (cap = 2 reached)
         j2 = await client.post(
@@ -145,7 +145,7 @@ async def test_global_cap_returns_503_and_resets_on_new_utc_day(monkeypatch):
             headers={**headers, "Idempotency-Key": "cap-job-2"},
             json={"task": "Echo 2", "tools": ["echo"]},
         )
-        assert j2.status_code in (200, 201)
+        assert j2.status_code in (200, 202)
 
         # 3. Third job rejected with 503
         j3 = await client.post(
@@ -168,7 +168,7 @@ async def test_global_cap_returns_503_and_resets_on_new_utc_day(monkeypatch):
             headers={**headers, "Idempotency-Key": "cap-job-4"},
             json={"task": "Echo 4", "tools": ["echo"]},
         )
-        assert j4.status_code in (200, 201)
+        assert j4.status_code in (200, 202)
 
 
 @pytest.mark.asyncio
@@ -330,7 +330,7 @@ async def test_wrong_key_and_revoked_key_401():
             json=job_payload,
             headers={"Authorization": f"Bearer {valid_key}"},
         )
-        assert resp_ok.status_code in (200, 201)
+        assert resp_ok.status_code in (200, 202)
 
         # 2. Completely bogus key -> 401
         resp_bad = await client.post(
@@ -451,7 +451,7 @@ async def test_idempotency_key_conflict_422():
 
         # First request
         r1 = await client.post("/v1/jobs", json={"task": "Original task", "tools": ["echo"]}, headers=headers)
-        assert r1.status_code == 201
+        assert r1.status_code == 202
         job_id = r1.json()["id"]
 
         # Same key, identical body -> 200 OK (idempotent replay)
